@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NID Extractor (No API)</title>
+<meta name="claude:search" content="A web tool that reads text from a photo of a National ID card or birth certificate using in-browser OCR, with no API key. You upload or take a photo, press Extract, and get editable, copyable fields for names, parents, date of birth and ID number in Bangla and English. Similar to an NID text extractor or ID card OCR tool.">
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<style>
+:root{--bg:#f3f6f4;--card:#fff;--ink:#16221d;--mute:#5d6b65;--line:#d5ded9;--acc:#0b7a55;--acc2:#e8f4ef;--warn:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1714;--card:#17211d;--ink:#e6efe9;--mute:#9baba3;--line:#2a3832;--acc:#3ccf97;--acc2:#183228;--warn:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans Bengali","Segoe UI",system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.wrap{max-width:720px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.5rem;margin:8px 0 2px}
+.sub{color:var(--mute);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+.btns{display:flex;gap:10px;flex-wrap:wrap}
+button,.btn{font:inherit;border:1px solid var(--acc);background:var(--acc);color:#fff;padding:10px 16px;border-radius:10px;cursor:pointer}
+button.ghost,.btn.ghost{background:transparent;color:var(--acc)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#preview{max-width:100%;max-height:320px;border-radius:10px;display:none;margin-top:14px;border:1px solid var(--line)}
+.bar{height:8px;background:var(--acc2);border-radius:99px;overflow:hidden;margin-top:12px;display:none}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+#status{color:var(--mute);margin-top:8px;font-size:.92rem;min-height:1.3em}
+#status.err{color:var(--warn)}
+.row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;margin-bottom:12px}
+label{display:block;font-size:.85rem;color:var(--mute);margin-bottom:3px}
+input[type=text],textarea{width:100%;font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+textarea{min-height:140px;resize:vertical}
+.copy{padding:9px 12px}
+.empty{color:var(--mute)}
+details summary{cursor:pointer;color:var(--acc);margin-bottom:10px}
+.note{font-size:.85rem;color:var(--mute)}
+.credit{margin-top:24px;padding-top:14px;border-top:1px solid var(--line);text-align:center;color:var(--mute);font-size:.95rem}
+.credit b{color:var(--ink)}
+.credit a{display:inline-block;margin-top:6px;color:var(--acc);font-weight:600;text-decoration:none;border:1px solid var(--acc);border-radius:99px;padding:6px 14px}
+.credit a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>NID Extractor</h1>
+  <p class="sub">NID / জন্ম নিবন্ধন ছবি থেকে লেখা বের করুন। কোনো API key লাগে না, ছবি আপনার ফোনেই প্রসেস হয়।</p>
+
+  <div class="card">
+    <div class="btns">
+      <label class="btn" for="file">Upload File</label>
+      <label class="btn ghost" for="cam">Take Photo</label>
+      <button id="go" disabled>Extract Information</button>
+    </div>
+    <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+    <input id="cam" type="file" accept="image/*" capture="environment" hidden>
+    <img id="preview" alt="Selected ID image">
+    <div class="bar" id="bar"><i id="fill"></i></div>
+    <div id="status" role="status">ছবি দিন, তারপর Extract Information চাপুন।</div>
+  </div>
+
+  <div class="card" id="out">
+    <div class="empty" id="empty">এখনো কিছু বের করা হয়নি। ছবি দিয়ে Extract Information চাপুন।</div>
+    <div id="fields" style="display:none"></div>
+  </div>
+
+  <p class="note">প্রথমবার চালালে বাংলা ও ইংরেজি ভাষার ডেটা (কয়েক MB) ডাউনলোড হয়, পরে ব্রাউজার সেটা মনে রাখে। ফলাফল ভুল হলে ঘরে সরাসরি ঠিক করে নিন। পরিষ্কার, সোজা ও আলো-পর্যাপ্ত ছবিতে ফল সবচেয়ে ভালো আসে।</p>
+  <div class="credit">Made by <b>Nazmul Hasan</b><br><a href="https://wa.me/nazmulhasansourav?s=t" target="_blank" rel="noopener noreferrer">WhatsApp-এ যোগাযোগ করুন</a></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const bn2en = s => s.replace(/[০-৯]/g, d => "০১২৩৪৫৬৭৮৯".indexOf(d));
+let imgFile = null, worker = null;
+
+function setStatus(t, err){ const s=$("status"); s.textContent=t; s.className=err?"err":""; }
+
+function pick(e){
+  const f = e.target.files[0]; if(!f) return;
+  imgFile = f;
+  const p = $("preview"); p.src = URL.createObjectURL(f); p.style.display = "block";
+  $("go").disabled = false;
+  setStatus("ছবি প্রস্তুত। Extract Information চাপুন।");
+}
+$("file").addEventListener("change", pick);
+$("cam").addEventListener("change", pick);
+
+// Upscale + grayscale + contrast to help OCR
+async function prepare(file){
+  const bmp = await createImageBitmap(file);
+  const target = 2200;
+  const scale = Math.min(2.5, Math.max(1, target / bmp.width));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  const ctx = c.getContext("2d");
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const im = ctx.getImageData(0, 0, c.width, c.height), d = im.data;
+  for(let i=0;i<d.length;i+=4){
+    let g = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
+    g = (g - 128) * 1.35 + 128;
+    g = g < 0 ? 0 : g > 255 ? 255 : g;
+    d[i]=d[i+1]=d[i+2]=g;
+  }
+  ctx.putImageData(im, 0, 0);
+  return c;
+}
+
+async function getWorker(){
+  if(worker) return worker;
+  worker = await Tesseract.createWorker(["ben","eng"], 1, {
+    logger: m => {
+      if(m.status){
+        const map = {"loading tesseract core":"ইঞ্জিন লোড হচ্ছে","loading language traineddata":"ভাষার ডেটা ডাউনলোড হচ্ছে","initializing api":"প্রস্তুত হচ্ছে","recognizing text":"লেখা পড়া হচ্ছে"};
+        setStatus((map[m.status]||m.status) + (m.progress!=null?" " + Math.round(m.progress*100) + "%":""));
+        $("fill").style.width = Math.round((m.progress||0)*100) + "%";
+      }
+    }
+  });
+  return worker;
+}
+
+function parse(raw){
+  const text = raw.replace(/\r/g,"");
+  const lines = text.split("\n").map(l=>l.trim()).filter(Boolean);
+  const r = {nameEn:"",nameBn:"",father:"",mother:"",dob:"",id:""};
+  const clean = v => v.replace(/^[:：\-\s|]+/,"").replace(/[|]+/g," ").trim();
+
+  for(const l of lines){
+    let m;
+    if(!r.nameEn && (m = l.match(/^(?!.*(father|mother))\s*name\s*[:：.\-]?\s*(.+)$/i))) r.nameEn = clean(m[2]).replace(/[^A-Za-z .'\-]/g,"").trim();
+    if(!r.nameBn && (m = l.match(/^\s*নাম\s*[:：.\-]?\s*(.+)$/))) r.nameBn = clean(m[1]);
+    if(!r.father && (m = l.match(/পিতা\s*[:：.\-]?\s*(.+)$/))) r.father = clean(m[1]);
+    if(!r.mother && (m = l.match(/মাতা\s*[:：.\-]?\s*(.+)$/))) r.mother = clean(m[1]);
+  }
+
+  const en = bn2en(text);
+  let m = en.match(/(?:NID|ID)\s*(?:No|Number)?\.?\s*[:：]?\s*((?:\d[\s]*){10,17})/i);
+  if(m) r.id = m[1].replace(/\s/g,"");
+  if(!r.id){
+    const all = en.replace(/(\d)[ ]+(?=\d)/g,"$1").match(/\d{17}|\d{13}|\d{10}/g);
+    if(all) r.id = all.sort((a,b)=>b.length-a.length)[0];
+  }
+
+  m = en.match(/Date\s*of\s*Birth\s*[:：]?\s*(\d{1,2}\s*[A-Za-z]{3,9}\s*,?\s*\d{4})/i)
+   || en.match(/(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s*,?\s*\d{4})/i)
+   || en.match(/(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})/);
+  if(m) r.dob = m[1].replace(/\s+/g," ").trim();
+  return r;
+}
+
+const FIELDS = [
+  ["nameEn","Name (English)"],["nameBn","নাম (বাংলা)"],["father","পিতা"],["mother","মাতা"],
+  ["dob","Date of Birth"],["id","ID / Registration No"]
+];
+
+function render(r, raw){
+  const box = $("fields"); box.innerHTML = "";
+  for(const [k,label] of FIELDS){
+    const row = document.createElement("div"); row.className = "row";
+    const wrap = document.createElement("div");
+    const lb = document.createElement("label"); lb.textContent = label; lb.htmlFor = "f_"+k;
+    const inp = document.createElement("input"); inp.type = "text"; inp.id = "f_"+k; inp.value = r[k]||"";
+    wrap.append(lb, inp);
+    const b = document.createElement("button"); b.className = "ghost copy"; b.textContent = "Copy";
+    b.onclick = () => copyText(inp.value, b);
+    row.append(wrap, b); box.append(row);
+  }
+  const det = document.createElement("details");
+  const sm = document.createElement("summary"); sm.textContent = "সম্পূর্ণ লেখা (raw text)";
+  const ta = document.createElement("textarea"); ta.value = raw;
+  const cb = document.createElement("button"); cb.className = "ghost copy"; cb.textContent = "Copy all"; cb.style.marginTop = "8px";
+  cb.onclick = () => copyText(ta.value, cb);
+  det.append(sm, ta, cb);
+  box.append(det);
+  $("empty").style.display = "none"; box.style.display = "block";
+}
+
+async function copyText(t, btn){
+  try{ await navigator.clipboard.writeText(t); }
+  catch(e){ const x=document.createElement("textarea"); x.value=t; document.body.append(x); x.select(); document.execCommand("copy"); x.remove(); }
+  const old = btn.textContent; btn.textContent = "Copied"; setTimeout(()=>btn.textContent = old, 1200);
+}
+
+$("go").addEventListener("click", async () => {
+  if(!imgFile) return;
+  $("go").disabled = true; $("bar").style.display = "block"; $("fill").style.width = "0";
+  try{
+    setStatus("ছবি প্রস্তুত হচ্ছে…");
+    const canvas = await prepare(imgFile);
+    const w = await getWorker();
+    const { data } = await w.recognize(canvas);
+    const raw = data.text || "";
+    if(!raw.trim()){ setStatus("কোনো লেখা পাওয়া যায়নি। আরও পরিষ্কার ছবি দিন।", true); }
+    else { render(parse(raw), raw); setStatus("শেষ। ভুল থাকলে ঘরে ঠিক করে Copy করুন।"); }
+  }catch(e){
+    setStatus("সমস্যা হয়েছে: " + (e && e.message ? e.message : e) + ". ইন্টারনেট চালু আছে কি না দেখুন (প্রথমবার ভাষার ডেটা নামাতে লাগে)।", true);
+  }finally{
+    $("go").disabled = false;
+    setTimeout(()=>$("bar").style.display="none", 600);
+  }
+});
+</script>
+</body>
+</html>
